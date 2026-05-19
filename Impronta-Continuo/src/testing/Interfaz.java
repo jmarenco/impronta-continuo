@@ -43,7 +43,7 @@ public class Interfaz
 {
     public static void main(String[] args) throws Exception
     {
-		System.out.println("UFO Continuo - 0.74");
+		System.out.println("UFO Continuo - 0.75");
 		ArgMap argmap = new ArgMap(args);
 		
 		if( argmap.containsArg("-inst") == false )
@@ -59,7 +59,7 @@ public class Interfaz
 			System.out.println("  -show             Muestra la solución");
 		}
 		
-		if( !argmap.containsArg("-model") )
+		if( !argmap.containsArg("-model") && !argmap.containsArg("-writeinstance") )
 			return;
 		
 		Interfaz interfaz = new Interfaz(argmap.stringArg("-inst", "Instancias/pol.1s.07.xml"));
@@ -72,9 +72,12 @@ public class Interfaz
 		
 		if( argmap.stringArg("-model", "").equals("cplex") )
 			interfaz.resolverCplex();
+		
+		if( argmap.containsArg("-writeinstance"))
+			interfaz.escribirInstancia(argmap.stringArg("-writeinstance", null));
     }
-    
-    public Interfaz(String archivo)
+
+	public Interfaz(String archivo)
     {
     	_instancia = construirInstancia(archivo);
     }
@@ -433,5 +436,10 @@ public class Interfaz
 	{
 		if( panel != null )
 			panel.clear();
+	}
+    
+    private void escribirInstancia(String filename)
+    {
+    	InstanciaWriter.write(_instancia, filename, 100);
 	}
 }
