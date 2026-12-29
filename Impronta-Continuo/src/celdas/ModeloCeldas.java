@@ -41,7 +41,11 @@ public class ModeloCeldas
 	private IloNumVar[][] zb;
 	private IloNumVar[][][][] s;
 	
-	private int _tiempoMaximo = 3600;
+	private double _tiempoMaximo = 3600;
+	private String _status;
+	private double _objValue;
+	private double _gap;
+	private int _nodes;
 	
 	public ModeloCeldas(Instancia instancia)
 	{
@@ -91,14 +95,24 @@ public class ModeloCeldas
 		_rows = _top.size()-1;
 	}
 	
-	public Solucion resolver() throws IloException
+	public Solucion resolver()
 	{
-		crearSolver();
-		generarVariables();
-		generarObjetivo();
-		generarRestricciones();
-
-		return tomarSolucion();
+		Solucion ret = null;
+		
+		try
+		{
+			crearSolver();
+			generarVariables();
+			generarObjetivo();
+			generarRestricciones();
+			ret = tomarSolucion();
+		}
+		catch(Exception e)
+		{
+			e.printStackTrace();
+		}
+		
+		return ret;
 	}
 	
 	public void crearSolver() throws IloException
@@ -289,6 +303,11 @@ public class ModeloCeldas
 			for(int i=0; i<_rows; ++i)
 			for(int j=0; j<_cols; ++j) if( w[i][j] != null && _cplex.getValue(w[i][j]) > 0.9 )
 				ret.agregarPad(Pad.rigido(_instancia, _semilla, new Coordinate(_cplex.getValue(x[i][j]), _cplex.getValue(y[i][j]))));
+			
+			_status = _cplex.getStatus().toString();
+			_objValue = _cplex.getObjValue();
+			_gap = _cplex.getMIPRelativeGap();
+			_nodes = _cplex.getNnodes();
 		}
 		
 		return ret;
@@ -313,5 +332,30 @@ public class ModeloCeldas
 	public int maxRestriccion()
 	{
 		return Arrays.stream(_restriccion).mapToInt(r -> r.restricciones()).max().orElse(0);
+	}
+
+	public void setTiempoMaximo(double tiempo)
+	{
+		_tiempoMaximo = tiempo;
+	}
+
+	public String getStatus()
+	{
+		return _status;
+	}
+
+	public double getObjValue()
+	{
+		return _objValue;
+	}
+
+	public double getGap()
+	{
+		return _gap;
+	}
+
+	public int getNodes()
+	{
+		return _nodes;
 	}
 }

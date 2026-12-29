@@ -1,7 +1,6 @@
 package testing;
 
 import java.awt.Color;
-import java.awt.SystemColor;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -11,18 +10,16 @@ import java.util.Set;
 
 import javax.swing.JFrame;
 
-import com.vividsolutions.jts.geom.Coordinate;
 import com.vividsolutions.jts.geom.Point;
 import com.vividsolutions.jts.geom.Polygon;
-import com.vividsolutions.jts.geom.PrecisionModel;
 
+import celdas.ModeloCeldas;
 import colgen.CplexCG;
 import colgen.CubrimientoDual;
 import colgen.Dualizer;
 import colgen.FeasibleArea;
 import colgen.SolverCG;
 import colgen.SolverCplex;
-import colgen.HeuristicaInicial;
 import continuo.Modelo;
 import continuo.Separador;
 import continuo.SeparadorCliqueHorizontal;
@@ -36,7 +33,6 @@ import impronta.Instancia;
 import impronta.Pad;
 import impronta.Region;
 import impronta.Restriccion;
-import impronta.Semilla;
 import impronta.Solucion;
 
 public class Interfaz
@@ -48,7 +44,7 @@ public class Interfaz
 		
 		if( argmap.containsArg("-inst") == false )
 		{
-			System.out.println("  -model [s]        Modelo a utilizar [cont|colgen|cplex]");
+			System.out.println("  -model [s]        Modelo a utilizar [cont|colgen|cplex|cells]");
 			System.out.println("  -inst [f]         Instancia (f = file.xml, random.seed.s.obst.ssize.obstsize)");
 			System.out.println("  -pads [n]         Pads a usar en el modelo");
 			System.out.println("  -time [n]         Tiempo maximo en segundos");
@@ -73,6 +69,9 @@ public class Interfaz
 		if( argmap.stringArg("-model", "").equals("cplex") )
 			interfaz.resolverCplex();
 		
+		if( argmap.stringArg("-model", "").equals("cells") )
+			interfaz.resolverCeldas(argmap);
+		
 		if( argmap.containsArg("-writeinstance"))
 			interfaz.escribirInstancia(argmap.stringArg("-writeinstance", null));
     }
@@ -86,6 +85,7 @@ public class Interfaz
     private SolverCG _solverCG;
     private SolverContinuo _solverContinuo;
     private SolverCplex _solverCplex;
+    private ModeloCeldas _solverCeldas;
     private Solucion _solucion;
     private JFrame _framePrincipal;
     private DrawingPanel _panelPrincipal;    
@@ -167,6 +167,37 @@ public class Interfaz
 		
 		_solverCplex = new SolverCplex(_instancia, pads, points);
 		_solucion = _solverCplex.resolver();
+	}
+	
+	private void resolverCeldas(ArgMap argmap)
+	{
+		long inicio = System.currentTimeMillis();
+
+		_solverCeldas = new ModeloCeldas(_instancia);
+		_solverCeldas.setTiempoMaximo(argmap.doubleArg("-time", 60));
+
+        _solucion = _solverCeldas.resolver();
+        
+        long fin = System.currentTimeMillis();
+        System.out.println(" -> Tiempo total: " + (fin - inicio) / 1000.0 + " sg.\r\n");
+
+        if( argmap.containsArg("-show") )
+        {
+	    	crearVentana(null);
+	        mostrarInstancia(_panelPrincipal);
+	        mostrarSolucion();
+	        mostrar(_framePrincipal);
+        }
+        
+        System.out.println();
+        System.out.print(_instancia.getArchivo() + " | Cells | ");
+        System.out.print(_solverCeldas.getStatus() + " | ");
+        System.out.print(String.format("%5.2f", (fin - inicio) / 1000.0) + " seg | ");
+        System.out.print("Obj: " + String.format("%5.2f", _solverCeldas.getObjValue()) + " | ");
+        System.out.print(String.format("%5.2f", _solverCeldas.getGap()) + " % | ");
+        System.out.print("Nodes: " + _solverCeldas.getNodes() + " | ");
+        System.out.print(argmap);
+        System.out.println();
 	}
 
 	private Instancia construirInstancia(String archivo)
