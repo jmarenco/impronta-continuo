@@ -7,7 +7,7 @@ import org.junit.Test;
 import com.vividsolutions.jts.geom.Coordinate;
 import com.vividsolutions.jts.geom.GeometryFactory;
 
-import continuo.RepresentacionLineal;
+import impronta.RepresentacionLineal;
 
 public class RepresentacionLinealTest
 {

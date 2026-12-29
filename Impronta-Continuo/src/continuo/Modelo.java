@@ -10,6 +10,7 @@ import ilog.concert.IloNumVar;
 import ilog.cplex.IloCplex;
 
 import impronta.Instancia;
+import impronta.RepresentacionLineal;
 import impronta.Semilla;
 
 public class Modelo
