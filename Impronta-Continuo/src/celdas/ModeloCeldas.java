@@ -1,7 +1,9 @@
 package celdas;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 
+import com.vividsolutions.jts.geom.Coordinate;
 import com.vividsolutions.jts.geom.Polygon;
 
 import ilog.concert.IloException;
@@ -10,8 +12,10 @@ import ilog.concert.IloNumVar;
 import ilog.cplex.IloCplex;
 
 import impronta.Instancia;
+import impronta.Pad;
 import impronta.RepresentacionLineal;
 import impronta.Semilla;
+import impronta.Solucion;
 
 public class ModeloCeldas
 {
@@ -19,40 +23,38 @@ public class ModeloCeldas
 	private RepresentacionLineal _perimetro;
 	private RepresentacionLineal[] _restriccion;
 	
-	private int _pads;
-	private int _semillas;
+	private Semilla _semilla;
 	private int _restricciones;
 	private int _maxRestriccion;
 	private double M;
 	
+	private ArrayList<Double> _left;
+	private ArrayList<Double> _top;
+	private int _cols;
+	private int _rows;
+	
 	private IloCplex _cplex;
-	private IloNumVar[] x;
-	private IloNumVar[] y;
+	private IloNumVar[][] x;
+	private IloNumVar[][] y;
 	private IloNumVar[][] w;
-	private IloNumVar[][] l;
-	private IloNumVar[][] r;
-	private IloNumVar[][] t;
-	private IloNumVar[][] b;
-	private IloNumVar[][][] s;
+	private IloNumVar[][] zt;
+	private IloNumVar[][] zb;
+	private IloNumVar[][][][] s;
 	
 	private int _tiempoMaximo = 3600;
-	private boolean _simetrias = false;
-	private boolean _ascendentes = true;
-	private Objetivo _objetivo = Objetivo.Cantidad;
-	
-	public enum Objetivo { Cantidad, Area };
 	
 	public ModeloCeldas(Instancia instancia)
 	{
 		if( instancia.getSemillas().size() != 1 )
 			throw new RuntimeException("ModeloCeldas solamente soporta una semilla!");
-		
+
+		// Inicializa los datos
 		_instancia = instancia;
-		_semillas = _instancia.getSemillas().size();
+		_semilla = _instancia.getSemillas().get(0);
 		_restricciones = instancia.getRestricciones().size();
 		_restriccion = new RepresentacionLineal[_restricciones];
-		_objetivo = Objetivo.Cantidad;
-		
+
+		// Representación lineal de la región y las restricciones
 		if( instancia.getRegion().getGeometry() instanceof Polygon )
 			_perimetro = new RepresentacionLineal(instancia.getRegion().getGeometry());
 		
@@ -61,24 +63,42 @@ public class ModeloCeldas
 			
 		M = Math.max(maxx()-minx(), maxy()-miny());
 		_maxRestriccion = maxRestriccion();
+		
+		// Inicializa las celdas
+		double x = instancia.getRegion().minx();
+		double maxx = instancia.getRegion().maxx();
+		double y = instancia.getRegion().minx();
+		double maxy = instancia.getRegion().maxx();
+		
+		_left = new ArrayList<Double>();
+		_top = new ArrayList<Double>();
+		_left.add(x);
+		_top.add(y);
+		
+		while( x < maxx )
+		{
+			x += _semilla.getLargo();
+			_left.add(x);
+		}
+
+		while( y < maxy )
+		{
+			y += _semilla.getAncho();
+			_top.add(y);
+		}
+		
+		_cols = _left.size()-1;
+		_rows = _top.size()-1;
 	}
 	
-	public void setObjetivo(Objetivo objetivo)
-	{
-		_objetivo = objetivo;
-	}
-	public void setEliminacionSimetrias(boolean eliminacion)
-	{
-		_simetrias = !eliminacion;
-		_ascendentes = eliminacion;
-	}
-	
-	public void generar() throws IloException
+	public Solucion resolver() throws IloException
 	{
 		crearSolver();
 		generarVariables();
 		generarObjetivo();
 		generarRestricciones();
+
+		return tomarSolucion();
 	}
 	
 	public void crearSolver() throws IloException
@@ -89,53 +109,47 @@ public class ModeloCeldas
 
 	public void generarVariables() throws IloException
 	{
-		x = new IloNumVar[_pads];
-		y = new IloNumVar[_pads];
-		w = new IloNumVar[_pads][_semillas];
-		l = new IloNumVar[_pads][_pads];
-		r = new IloNumVar[_pads][_pads];
-		t = new IloNumVar[_pads][_pads];
-		b = new IloNumVar[_pads][_pads];
-		s = new IloNumVar[_pads][_restricciones][_maxRestriccion];
+		x = new IloNumVar[_rows][_cols];
+		y = new IloNumVar[_rows][_cols];
+		w = new IloNumVar[_rows][_cols];
+		zt = new IloNumVar[_rows][_cols];
+		zb = new IloNumVar[_rows][_cols];
+		s = new IloNumVar[_rows][_cols][_restricciones][_maxRestriccion];
 		
-		for(int i=0; i<_pads; ++i)
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( celdaFactible(i,j) )
 		{
-			x[i] = _cplex.numVar(minx(), maxx(), "x" + i);
-			y[i] = _cplex.numVar(miny(), maxy(), "y" + i);
-		}
-		
-		for(int i=0; i<_pads; ++i)
-		for(int k=0; k<_semillas; ++k)
-		{
-			w[i][k] = _cplex.boolVar("w" + i + "_" + k);
-		}
+			x[i][j] = _cplex.numVar(_left.get(j), _left.get(j+1), "x" + i + "_" + j);
+			y[i][j] = _cplex.numVar(_top.get(i), _top.get(i+1), "y" + i + "_" + j);
+			w[i][j] = _cplex.boolVar("w" + i + "_" + j);
 			
-		for(int i=0; i<_pads; ++i)
-		for(int j=i+1; j<_pads; ++j)
-		{
-			l[i][j] = _cplex.boolVar("l" + i + "_" + j);
-			t[i][j] = _cplex.boolVar("t" + i + "_" + j);
-			
-			if( _simetrias == true )
-			{
-				r[i][j] = _cplex.boolVar("r" + i + "_" + j);
-				b[i][j] = _cplex.boolVar("b" + i + "_" + j);
-			}
-		}
+			if( celdaFactible(i-1, j+1))
+				zt[i][j] = _cplex.boolVar("zt" + i + "_" + j);
 		
-		for(int i=0; i<_pads; ++i)
-		for(int j=0; j<_restricciones; ++j)
-		for(int k=0; k<_restriccion[j].restricciones(); ++k)
-			s[i][j][k] = _cplex.boolVar("s" + i + "_" + j + "_" + k);
+			if( celdaFactible(i+1, j+1))
+				zb[i][j] = _cplex.boolVar("zb" + i + "_" + j);
+
+			for(int t=0; t<_restricciones; ++t)
+			for(int k=0; k<_restriccion[j].restricciones(); ++k)
+				s[i][j][t][k] = _cplex.boolVar("s" + i + "_" + j + "_" + t + "_" + k);
+		}
+	}
+	
+	private boolean celdaFactible(int i, int j)
+	{
+		return _instancia.getRegion().contiene(new Coordinate(_left.get(i), _top.get(j))) &&
+				_instancia.getRegion().contiene(new Coordinate(_left.get(i+1), _top.get(j))) &&
+				_instancia.getRegion().contiene(new Coordinate(_left.get(i), _top.get(j+1))) &&
+				_instancia.getRegion().contiene(new Coordinate(_left.get(i+1), _top.get(j+1)));
 	}
 	
 	public void generarObjetivo() throws IloException
 	{
 		IloNumExpr obj = _cplex.linearIntExpr();
 		
-		for(int i=0; i<_pads; ++i)
-		for(int k=0; k<_semillas; ++k)
-			obj = _cplex.sum(obj, _cplex.prod(_objetivo == Objetivo.Area ? 1000 * semilla(k).getArea() : 1.0, w[i][k]));
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
+			obj = _cplex.sum(obj, w[i][j]);
 		
 		_cplex.addMaximize(obj);
 	}
@@ -143,202 +157,141 @@ public class ModeloCeldas
 	public void generarRestricciones() throws IloException
 	{
 		// Pads dentro del perimetro
-		for(int i=0; i<_pads; ++i)
-		for(int j=0; j<_perimetro.restricciones(); ++j)
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
+		for(int k=0; k<_perimetro.restricciones(); ++k)
 		{
-			RepresentacionLineal.Restriccion restriccion = _perimetro.get(j);
+			RepresentacionLineal.Restriccion restriccion = _perimetro.get(k);
 			
-			agregarInterno(restriccion, i, +1, +1);
-			agregarInterno(restriccion, i, +1, -1);
-			agregarInterno(restriccion, i, -1, +1);
-			agregarInterno(restriccion, i, -1, -1);
+			agregarInterno(restriccion, i, j, +1, +1);
+			agregarInterno(restriccion, i, j, +1, -1);
+			agregarInterno(restriccion, i, j, -1, +1);
+			agregarInterno(restriccion, i, j, -1, -1);
 		}
 
 		// Liga las variables
-		for(int i=0; i<_pads; ++i)
-		for(int j=i+1; j<_pads; ++j)
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
 		{
-			agregarDefl(i, j);
-			agregarDeft(i, j);
-			
-			if( _simetrias == true )
-			{
-				agregarDefr(i, j);
-				agregarDefb(i, j);
-			}
-		}
+			if( zt[i][j] != null )
+				agregarDefZt(i, j);
 
-		// Los pads no se superponen
-		for(int i=0; i<_pads; ++i)
-		for(int j=i+1; j<_pads; ++j)
-			agregarSuperposicion(i, j);
-		
-		// Cada pad tiene a lo sumo una semilla
-		for(int i=0; i<_pads; ++i)
-			agregarSemillas(i);
-		
-		// No se usa un pad si no se uso el anterior
-		for(int i=1; i<_pads && _ascendentes; ++i)
-			agregarAscendente(i);
+			if( zb[i][j] != null )
+				agregarDefZb(i, j);
+		}
 		
 		// Definicion de las variables s
-		for(int i=0; i<_pads; ++i)
-		for(int j=0; j<_restricciones; ++j)
-		for(int k=0; k<_restriccion[j].restricciones(); ++k)
-			agregarDefs(i, j, k);
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
+		for(int t=0; t<_restricciones; ++t)
+		for(int k=0; k<_restriccion[t].restricciones(); ++k)
+			agregarDefs(i, j, t, k);
 		
 		// Se viola al menos una restriccion de cada restriccion
-		for(int i=0; i<_pads; ++i)
-		for(int j=0; j<_restricciones; ++j)
-			agregarViolacion(i, j);
+		for(int i=0; i<_rows; ++i)
+		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
+		for(int t=0; t<_restricciones; ++t)
+			agregarViolacion(i, j, t);
 	}
 
-	private void agregarInterno(RepresentacionLineal.Restriccion restriccion, int i, int sgx, int sgy) throws IloException
+	private void agregarInterno(RepresentacionLineal.Restriccion restriccion, int i, int j, int sgx, int sgy) throws IloException
 	{
 		IloNumExpr lhs = _cplex.linearNumExpr(); 
 		
-		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ax, x[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ay, y[i]));
-		
-		for(int k=0; k<_semillas; ++k)
-			lhs = _cplex.sum(lhs, _cplex.prod(sgx * restriccion.ax * semilla(k).getLargo() / 2 + sgy * restriccion.ay * semilla(k).getAncho() / 2, w[i][k]));
+		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ax, x[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ay, y[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(sgx * restriccion.ax * _semilla.getLargo() / 2 + sgy * restriccion.ay * _semilla.getAncho() / 2, w[i][j]));
 		
 		_cplex.addLe(lhs, restriccion.b);
 	}
 	
-	private void agregarDefl(int i, int j) throws IloException
+	private void agregarDefZt(int i, int j) throws IloException
 	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
+		// El pad (i+1,j-1) está arriba del pad (i,j) si zt(i,j) = 1
+		IloNumExpr lhs1 = _cplex.linearNumExpr();
 		
-		lhs = _cplex.sum(lhs, _cplex.prod(1, x[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(-1, x[j]));
-		lhs = _cplex.sum(lhs, _cplex.prod(M, l[i][j]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(1, y[i+1][j-1]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(-1, y[i][j]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(_semilla.getAncho()/2, w[i+1][j-1]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(-_semilla.getAncho()/2, w[i][j]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(M, zt[i][j]));
 
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getLargo()/2, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getLargo()/2, w[j][k]));
-		}
+		_cplex.addLe(lhs1, M);
+
+		// El pad (i+1,j-1) está a la derecha del pad (i,j) si zt(i,j) = 1
+		IloNumExpr lhs2 = _cplex.linearNumExpr();
 		
-		_cplex.addLe(lhs, M);
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(1, x[i][j]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-1, x[i+1][j-1]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(_semilla.getLargo()/2, w[i][j]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-_semilla.getLargo()/2, w[i+1][j-1]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-M, zt[i][j]));
+
+		_cplex.addLe(lhs2, 0);
+	}
+
+	
+	private void agregarDefZb(int i, int j) throws IloException
+	{
+		// El pad (i,j) está arriba del pad (i+1,j+1) si zb(i,j) = 1
+		IloNumExpr lhs1 = _cplex.linearNumExpr();
+		
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(1, y[i][j]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(-1, y[i+1][j+1]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(_semilla.getAncho()/2, w[i][j]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(-_semilla.getAncho()/2, w[i+1][j+1]));
+		lhs1 = _cplex.sum(lhs1, _cplex.prod(M, zb[i][j]));
+
+		_cplex.addLe(lhs1, M);
+
+		// El pad (i,j) está a la derecha del pad (i+1,j+1) si zt(i,j) = 1
+		IloNumExpr lhs2 = _cplex.linearNumExpr();
+		
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(1, x[i][j]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-1, x[i+1][j+1]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(_semilla.getLargo()/2, w[i][j]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-_semilla.getLargo()/2, w[i+1][j+1]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-M, zt[i][j]));
+
+		_cplex.addLe(lhs2, 0);
 	}
 	
-	private void agregarDefr(int i, int j) throws IloException
+	private void agregarDefs(int i, int j, int t, int k) throws IloException
 	{
 		IloNumExpr lhs = _cplex.linearNumExpr();
+		RepresentacionLineal.Restriccion restriccion = _restriccion[t].get(k);
 		
-		lhs = _cplex.sum(lhs, _cplex.prod(-1, x[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(1, x[j]));
-		lhs = _cplex.sum(lhs, _cplex.prod(M, r[i][j]));
-
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getLargo()/2, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getLargo()/2, w[j][k]));
-		}
-		
-		_cplex.addLe(lhs, M);
-	}
-	
-	private void agregarDeft(int i, int j) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-		
-		lhs = _cplex.sum(lhs, _cplex.prod(1, y[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(-1, y[j]));
-		lhs = _cplex.sum(lhs, _cplex.prod(M, t[i][j]));
-
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getAncho()/2, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getAncho()/2, w[j][k]));
-		}
-		
-		_cplex.addLe(lhs, M);
-	}
-	
-	private void agregarDefb(int i, int j) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-		
-		lhs = _cplex.sum(lhs, _cplex.prod(-1, y[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(1, y[j]));
-		lhs = _cplex.sum(lhs, _cplex.prod(M, b[i][j]));
-
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getAncho()/2, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(semilla(k).getAncho()/2, w[j][k]));
-		}
-		
-		_cplex.addLe(lhs, M);
-	}
-
-	private void agregarSuperposicion(int i, int j) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-		
-		lhs = _cplex.sum(lhs, l[i][j]);
-		lhs = _cplex.sum(lhs, t[i][j]);
-		
-		if( _simetrias == true )
-		{
-			lhs = _cplex.sum(lhs, r[i][j]);
-			lhs = _cplex.sum(lhs, b[i][j]);
-		}
-
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(-1, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(-1, w[j][k]));
-		}
-
-		_cplex.addGe(lhs, -1);
-	}
-	
-	private void agregarSemillas(int i) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-
-		for(int k=0; k<_semillas; ++k)
-			lhs = _cplex.sum(lhs, w[i][k]);
-		
-		_cplex.addLe(lhs, 1);
-	}
-	
-	private void agregarAscendente(int i) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-
-		for(int k=0; k<_semillas; ++k)
-		{
-			lhs = _cplex.sum(lhs, _cplex.prod(1, w[i][k]));
-			lhs = _cplex.sum(lhs, _cplex.prod(-1, w[i-1][k]));
-		}
-		
-		_cplex.addLe(lhs, 0);
-	}
-	
-	private void agregarDefs(int i, int j, int k) throws IloException
-	{
-		IloNumExpr lhs = _cplex.linearNumExpr();
-		RepresentacionLineal.Restriccion restriccion = _restriccion[j].get(k);
-		
-		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ax, x[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ay, y[i]));
-		lhs = _cplex.sum(lhs, _cplex.prod(-100*M, s[i][j][k]));
+		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ax, x[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ay, y[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(-100*M, s[i][j][t][k]));
 		
 		_cplex.addGe(lhs, restriccion.b - 100*M);
 	}
 	
-	private void agregarViolacion(int i, int j) throws IloException
+	private void agregarViolacion(int i, int j, int t) throws IloException
 	{
 		IloNumExpr lhs = _cplex.linearNumExpr();
 
-		for(int k=0; k<_restriccion[j].restricciones(); ++k)
-			lhs = _cplex.sum(lhs, s[i][j][k]);
+		for(int k=0; k<_restriccion[t].restricciones(); ++k)
+			lhs = _cplex.sum(lhs, s[i][j][t][k]);
 		
 		_cplex.addGe(lhs, 1);
+	}
+	
+	private Solucion tomarSolucion() throws IloException
+	{
+		Solucion ret = null;
+		
+		if( _cplex.solve() )
+		{
+			ret = new Solucion(_instancia);
+			
+			for(int i=0; i<_rows; ++i)
+			for(int j=0; j<_cols; ++j) if( w[i][j] != null && _cplex.getValue(w[i][j]) > 0.9 )
+				ret.agregarPad(Pad.rigido(_instancia, _semilla, new Coordinate(_cplex.getValue(x[i][j]), _cplex.getValue(y[i][j]))));
+		}
+		
+		return ret;
 	}
 
 	public double maxx()
@@ -360,69 +313,5 @@ public class ModeloCeldas
 	public int maxRestriccion()
 	{
 		return Arrays.stream(_restriccion).mapToInt(r -> r.restricciones()).max().orElse(0);
-	}
-	
-	private Semilla semilla(int k)
-	{
-		return _instancia.getSemillas().get(k);
-	}
-	
-	public Instancia getInstancia()
-	{
-		return _instancia;
-	}
-	public IloCplex getCplex()
-	{
-		return _cplex;
-	}
-	
-	public boolean permiteSimetrias()
-	{
-		return _simetrias;
-	}
-	public int getPads()
-	{
-		return _pads;
-	}
-	
-	public IloNumVar getx(int i)
-	{
-		return x[i];
-	}
-	public IloNumVar gety(int i)
-	{
-		return y[i];
-	}
-	public IloNumVar getw(int i, int k)
-	{
-		return w[i][k];
-	}
-	public IloNumVar getl(int i, int j)
-	{
-		if( i >= j )
-			throw new RuntimeException("Se consulto l(" + i + "," + j + ")");
-		
-		return l[i][j];
-	}
-	public IloNumVar getr(int i, int j)
-	{
-		if( i >= j )
-			throw new RuntimeException("Se consulto r(" + i + "," + j + ")");
-		
-		return r[i][j];
-	}
-	public IloNumVar getb(int i, int j)
-	{
-		if( i >= j )
-			throw new RuntimeException("Se consulto b(" + i + "," + j + ")");
-		
-		return b[i][j];
-	}
-	public IloNumVar gett(int i, int j)
-	{
-		if( i >= j )
-			throw new RuntimeException("Se consulto t(" + i + "," + j + ")");
-		
-		return t[i][j];
 	}
 }

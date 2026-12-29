@@ -1,9 +1,13 @@
 package impronta;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.stream.Stream;
 
+import com.vividsolutions.jts.geom.Coordinate;
 import com.vividsolutions.jts.geom.Geometry;
 import com.vividsolutions.jts.geom.GeometryFactory;
+import com.vividsolutions.jts.geom.Point;
 import com.vividsolutions.jts.geom.Polygon;
 
 public class Region
@@ -40,6 +44,38 @@ public class Region
 	public double getArea()
 	{
 		return getGeometry().getArea();
+	}
+	
+	public boolean contiene(Coordinate c)
+	{
+		Point point = getFactory().createPoint(c);
+		return _envolventes.stream().anyMatch(p -> p.contains(point));
+	}
+	
+	public double minx()
+	{
+		return _envolventes.stream().flatMap(p -> stream(p)).mapToDouble(c -> c.x).min().orElse(0);
+	}
+	
+	public double maxx()
+	{
+		return _envolventes.stream().flatMap(p -> stream(p)).mapToDouble(c -> c.x).max().orElse(0);
+	}
+	
+	public double miny()
+	{
+		return _envolventes.stream().flatMap(p -> stream(p)).mapToDouble(c -> c.y).min().orElse(0);
+	}
+	
+	public double maxy()
+	{
+		return _envolventes.stream().flatMap(p -> stream(p)).mapToDouble(c -> c.y).max().orElse(0);
+	}
+	
+	// Coordenadas de un poligono como stream
+	public Stream<Coordinate> stream(Polygon polygon)
+	{
+		return Arrays.asList(polygon.getCoordinates()).stream();
 	}
 	
 	// Obtiene la figura dada por la union de las envolventes menos la union de los agujeros
