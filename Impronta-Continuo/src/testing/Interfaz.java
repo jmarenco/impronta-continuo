@@ -184,7 +184,8 @@ public class Interfaz
         if( argmap.containsArg("-show") )
         {
 	    	crearVentana(null);
-	        mostrarInstancia(_panelPrincipal);
+	        mostrarInstancia(_panelPrincipal, false);
+	        mostrarCeldas(_panelPrincipal, _solverCeldas);
 	        mostrarSolucion();
 	        mostrar(_framePrincipal);
         }
@@ -225,16 +226,21 @@ public class Interfaz
 
 	private void mostrarInstancia(DrawingPanel panel)
 	{
+		mostrarInstancia(panel, true);
+	}
+	
+	private void mostrarInstancia(DrawingPanel panel, boolean mostrarAreasFactibles)
+	{
 		if( panel == null || _instancia == null )
 			return;
 		
         for(Polygon envolvente: _instancia.getRegion().getEnvolventes())
         	panel.addGeometry(envolvente);
 
-        for(Polygon factible: FeasibleArea.get(_instancia).getEnvolventes())
+        for(Polygon factible: FeasibleArea.get(_instancia).getEnvolventes()) if( mostrarAreasFactibles == true )
         	panel.addGeometry(factible, Color.LIGHT_GRAY, Color.LIGHT_GRAY, false);
 
-        for(Polygon agujero: FeasibleArea.get(_instancia).getAgujeros())
+        for(Polygon agujero: FeasibleArea.get(_instancia).getAgujeros()) if( mostrarAreasFactibles == true )
         	panel.addGeometry(agujero, Color.LIGHT_GRAY, new Color(236, 236, 236), false);
         
         for(Polygon agujero: _instancia.getRegion().getAgujeros())
@@ -244,6 +250,16 @@ public class Interfaz
         	panel.addGeometry(restriccion.getPolygon(), Color.BLACK, Color.LIGHT_GRAY, true);
 	}
 	
+	private void mostrarCeldas(DrawingPanel panel, ModeloCeldas modelo)
+	{
+		if( panel == null || _instancia == null || modelo == null )
+			return;
+		
+		for(int i=0; i<modelo.getRows(); ++i)
+		for(int j=0; j<modelo.getColumns(); ++j)
+        	panel.addGeometry(modelo.getCell(i, j), Color.RED);
+	}
+
 	@SuppressWarnings("unused")
 	private void mostrarOGIP()
 	{

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 
 import com.vividsolutions.jts.geom.Coordinate;
+import com.vividsolutions.jts.geom.Geometry;
 import com.vividsolutions.jts.geom.Polygon;
 
 import ilog.concert.IloException;
@@ -14,6 +15,7 @@ import ilog.cplex.IloCplex;
 import impronta.Instancia;
 import impronta.Pad;
 import impronta.RepresentacionLineal;
+import impronta.Restriccion;
 import impronta.Semilla;
 import impronta.Solucion;
 
@@ -71,21 +73,21 @@ public class ModeloCeldas
 		// Inicializa las celdas
 		double x = instancia.getRegion().minx();
 		double maxx = instancia.getRegion().maxx();
-		double y = instancia.getRegion().minx();
-		double maxy = instancia.getRegion().maxx();
+		double y = instancia.getRegion().miny();
+		double maxy = instancia.getRegion().maxy();
 		
 		_left = new ArrayList<Double>();
 		_top = new ArrayList<Double>();
 		_left.add(x);
 		_top.add(y);
 		
-		while( x < maxx )
+		while( x <= maxx )
 		{
 			x += _semilla.getLargo();
 			_left.add(x);
 		}
 
-		while( y < maxy )
+		while( y <= maxy )
 		{
 			y += _semilla.getAncho();
 			_top.add(y);
@@ -143,7 +145,7 @@ public class ModeloCeldas
 			if( celdaFactible(i+1, j+1))
 				zb[i][j] = _cplex.boolVar("zb" + i + "_" + j);
 
-			for(int t=0; t<_restricciones; ++t)
+			for(int t=0; t<_restricciones; ++t) if( celdaIntersecaRestriccion(i, j, t) == true )
 			for(int k=0; k<_restriccion[j].restricciones(); ++k)
 				s[i][j][t][k] = _cplex.boolVar("s" + i + "_" + j + "_" + t + "_" + k);
 		}
@@ -151,10 +153,27 @@ public class ModeloCeldas
 	
 	private boolean celdaFactible(int i, int j)
 	{
-		return _instancia.getRegion().contiene(new Coordinate(_left.get(i), _top.get(j))) &&
-				_instancia.getRegion().contiene(new Coordinate(_left.get(i+1), _top.get(j))) &&
-				_instancia.getRegion().contiene(new Coordinate(_left.get(i), _top.get(j+1))) &&
-				_instancia.getRegion().contiene(new Coordinate(_left.get(i+1), _top.get(j+1)));
+		if( i < 0 || i >= _rows || j >= _cols )
+			return false;
+		
+		Polygon celda = this.getCell(i, j);
+		Geometry restante = celda.intersection(_instancia.getRegion().getGeometry());
+		
+		for(Restriccion restriccion: _instancia.getRestricciones())
+			restante = restante.difference(restriccion.getPolygon());
+		
+		return !restante.isEmpty();
+		
+//		System.out.println("cf" + i + " " + j + " " + _rows + " " + _cols + " " + _left.size() + " " + _top.size());
+//		return _instancia.getRegion().contiene(new Coordinate(_left.get(j), _top.get(i))) ||
+//				_instancia.getRegion().contiene(new Coordinate(_left.get(j+1), _top.get(i))) ||
+//				_instancia.getRegion().contiene(new Coordinate(_left.get(j), _top.get(i+1))) ||
+//				_instancia.getRegion().contiene(new Coordinate(_left.get(j+1), _top.get(i+1)));
+	}
+	
+	private boolean celdaIntersecaRestriccion(int i, int j, int t)
+	{
+		return this.getCell(i, j).intersects(_instancia.getRestricciones().get(t).getPolygon());
 	}
 	
 	public void generarObjetivo() throws IloException
@@ -184,27 +203,33 @@ public class ModeloCeldas
 		}
 
 		// Liga las variables
-		for(int i=0; i<_rows; ++i)
+		for(int i=0; i<_rows-1; ++i)
 		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
 		{
-			if( zt[i][j] != null )
+			if( j+1 < _cols && w[i][j+1] != null )
+				agregarNonOverlappingDerecha(i, j);
+
+			if( i+1 < _rows && w[i+1][j] != null )
+				agregarNonOverlappingAbajo(i, j);
+			
+			if( zt[i][j] != null && j > 0 )
 				agregarDefZt(i, j);
 
-			if( zb[i][j] != null )
+			if( zb[i][j] != null && j+1 < _cols )
 				agregarDefZb(i, j);
 		}
 		
 		// Definicion de las variables s
 		for(int i=0; i<_rows; ++i)
 		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
-		for(int t=0; t<_restricciones; ++t)
+		for(int t=0; t<_restricciones; ++t) if( s[i][j][t][0] != null )
 		for(int k=0; k<_restriccion[t].restricciones(); ++k)
 			agregarDefs(i, j, t, k);
 		
 		// Se viola al menos una restriccion de cada restriccion
 		for(int i=0; i<_rows; ++i)
 		for(int j=0; j<_cols; ++j) if( w[i][j] != null )
-		for(int t=0; t<_restricciones; ++t)
+		for(int t=0; t<_restricciones; ++t) if( s[i][j][t][0] != null )
 			agregarViolacion(i, j, t);
 	}
 
@@ -219,8 +244,37 @@ public class ModeloCeldas
 		_cplex.addLe(lhs, restriccion.b);
 	}
 	
+	private void agregarNonOverlappingDerecha(int i, int j) throws IloException
+	{
+		// El pad (i,j) está a la izquierda del pad (i,j+1)
+		IloNumExpr lhs = _cplex.linearNumExpr();
+		
+		lhs = _cplex.sum(lhs, _cplex.prod(1, x[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(-1, x[i][j+1]));
+		lhs = _cplex.sum(lhs, _cplex.prod(_semilla.getLargo()/2, w[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(-_semilla.getLargo()/2, w[i][j+1]));
+
+		_cplex.addLe(lhs, 0);
+	}
+	
+	private void agregarNonOverlappingAbajo(int i, int j) throws IloException
+	{
+		// El pad (i,j) está arriba del pad (i+1,j)
+		IloNumExpr lhs = _cplex.linearNumExpr();
+		
+		lhs = _cplex.sum(lhs, _cplex.prod(1, y[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(-1, y[i+1][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(_semilla.getAncho()/2, w[i][j]));
+		lhs = _cplex.sum(lhs, _cplex.prod(-_semilla.getAncho()/2, w[i+1][j]));
+
+		_cplex.addLe(lhs, 0);
+	}
+
 	private void agregarDefZt(int i, int j) throws IloException
 	{
+		if( w[i+1][j-1] == null )
+			return;
+		
 		// El pad (i+1,j-1) está arriba del pad (i,j) si zt(i,j) = 1
 		IloNumExpr lhs1 = _cplex.linearNumExpr();
 		
@@ -243,10 +297,12 @@ public class ModeloCeldas
 
 		_cplex.addLe(lhs2, 0);
 	}
-
 	
 	private void agregarDefZb(int i, int j) throws IloException
 	{
+		if( w[i+1][j+1] == null )
+			return;
+		
 		// El pad (i,j) está arriba del pad (i+1,j+1) si zb(i,j) = 1
 		IloNumExpr lhs1 = _cplex.linearNumExpr();
 		
@@ -256,8 +312,6 @@ public class ModeloCeldas
 		lhs1 = _cplex.sum(lhs1, _cplex.prod(-_semilla.getAncho()/2, w[i+1][j+1]));
 		lhs1 = _cplex.sum(lhs1, _cplex.prod(M, zb[i][j]));
 
-		_cplex.addLe(lhs1, M);
-
 		// El pad (i,j) está a la derecha del pad (i+1,j+1) si zt(i,j) = 1
 		IloNumExpr lhs2 = _cplex.linearNumExpr();
 		
@@ -265,7 +319,7 @@ public class ModeloCeldas
 		lhs2 = _cplex.sum(lhs2, _cplex.prod(-1, x[i+1][j+1]));
 		lhs2 = _cplex.sum(lhs2, _cplex.prod(_semilla.getLargo()/2, w[i][j]));
 		lhs2 = _cplex.sum(lhs2, _cplex.prod(-_semilla.getLargo()/2, w[i+1][j+1]));
-		lhs2 = _cplex.sum(lhs2, _cplex.prod(-M, zt[i][j]));
+		lhs2 = _cplex.sum(lhs2, _cplex.prod(-M, zb[i][j]));
 
 		_cplex.addLe(lhs2, 0);
 	}
@@ -279,7 +333,7 @@ public class ModeloCeldas
 		lhs = _cplex.sum(lhs, _cplex.prod(restriccion.ay, y[i][j]));
 		lhs = _cplex.sum(lhs, _cplex.prod(-100*M, s[i][j][t][k]));
 		
-		_cplex.addGe(lhs, restriccion.b - 100*M);
+		_cplex.addGe(lhs, restriccion.b - 100*M, "ds" + i + "_" + j + "_" + k + "_" + t);
 	}
 	
 	private void agregarViolacion(int i, int j, int t) throws IloException
@@ -289,7 +343,7 @@ public class ModeloCeldas
 		for(int k=0; k<_restriccion[t].restricciones(); ++k)
 			lhs = _cplex.sum(lhs, s[i][j][t][k]);
 		
-		_cplex.addGe(lhs, 1);
+		_cplex.addGe(lhs, 1, "v" + i + "_" + j + "_" + t);
 	}
 	
 	private Solucion tomarSolucion() throws IloException
@@ -303,7 +357,7 @@ public class ModeloCeldas
 			for(int i=0; i<_rows; ++i)
 			for(int j=0; j<_cols; ++j) if( w[i][j] != null && _cplex.getValue(w[i][j]) > 0.9 )
 				ret.agregarPad(Pad.rigido(_instancia, _semilla, new Coordinate(_cplex.getValue(x[i][j]), _cplex.getValue(y[i][j]))));
-			
+
 			_status = _cplex.getStatus().toString();
 			_objValue = _cplex.getObjValue();
 			_gap = _cplex.getMIPRelativeGap();
@@ -357,5 +411,26 @@ public class ModeloCeldas
 	public int getNodes()
 	{
 		return _nodes;
+	}
+	
+	public int getRows()
+	{
+		return _rows;
+	}
+	
+	public int getColumns()
+	{
+		return _cols;
+	}
+	
+	public Polygon getCell(int i, int j)
+	{
+		Coordinate[] coords = { new Coordinate(_left.get(j), _top.get(i)), 
+								new Coordinate(_left.get(j+1), _top.get(i)),
+								new Coordinate(_left.get(j+1), _top.get(i+1)),
+								new Coordinate(_left.get(j), _top.get(i+1)),
+								new Coordinate(_left.get(j), _top.get(i)) };
+		
+		return _instancia.getFactory().createPolygon(coords);
 	}
 }
